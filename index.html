@@ -27,6 +27,24 @@
   .popup a{color:var(--accent2);}
   #legend{position:absolute;bottom:16px;left:16px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:12px;color:var(--muted);z-index:500;max-width:300px;}
   .num-badge{background:var(--accent);color:#20180a;font-weight:700;font-size:9px;border-radius:5px;padding:1px 4px;white-space:nowrap;border:1.5px solid #7a5c14;box-shadow:0 1px 3px rgba(0,0,0,.5);transform:translate(-50%,-130%);font-family:'Consolas',monospace;}
+
+  #filter{position:absolute;top:76px;right:12px;width:300px;max-height:calc(100% - 110px);background:var(--panel);border:1px solid var(--line);border-radius:10px;z-index:1000;display:flex;flex-direction:column;box-shadow:0 4px 14px rgba(0,0,0,.4);}
+  #filter .fhead{padding:10px 12px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:13px;font-weight:600;}
+  #filter .fbody{padding:0 12px 12px;display:flex;flex-direction:column;min-height:0;}
+  #filter.collapsed .fbody{display:none;}
+  #fsearch{width:100%;padding:8px 10px;border-radius:7px;border:1px solid var(--line);background:#0f1518;color:var(--text);font-size:13px;}
+  #fsearch:focus{outline:2px solid var(--accent2);}
+  .fbtns{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap;}
+  .fbtns button{background:#0f1518;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:11.5px;cursor:pointer;}
+  .fbtns button:hover{border-color:var(--accent2);}
+  #fcount{font-size:12px;color:var(--muted);margin-bottom:6px;}
+  #flist{overflow-y:auto;min-height:60px;max-height:45vh;border-top:1px solid var(--line);}
+  #flist label{display:flex;gap:8px;align-items:flex-start;padding:5px 2px;font-size:12.5px;cursor:pointer;line-height:1.35;}
+  #flist label:hover{background:#222c31;}
+  #flist input{margin-top:2px;accent-color:var(--accent);}
+  #flist .n{color:var(--muted);margin-left:auto;padding-left:6px;white-space:nowrap;}
+  #flist .empty{padding:10px 2px;color:var(--muted);font-size:12.5px;}
+  @media (max-width:640px){#filter{width:calc(100% - 24px);top:70px;} #legend{display:none;}}
 </style>
 </head>
 <body>
@@ -36,6 +54,19 @@
     <div class="sub" id="lastUpdated">Дані станом на завантаження</div>
   </header>
   <div id="map"></div>
+</div>
+<div id="filter" class="collapsed">
+  <div class="fhead" id="fhead"><span id="ftitle">🔎 Фільтр за спеціальністю</span><span id="farrow">▾</span></div>
+  <div class="fbody">
+    <input id="fsearch" type="search" placeholder="Пошук, наприклад: водитель" autocomplete="off">
+    <div class="fbtns">
+      <button id="fall" type="button">Вибрати знайдені</button>
+      <button id="fnone" type="button">Зняти знайдені</button>
+      <button id="freset" type="button">Показати всі</button>
+    </div>
+    <div id="fcount"></div>
+    <div id="flist"></div>
+  </div>
 </div>
 
 <script>
@@ -78,6 +109,7 @@ function jitterCoords(coords){
 
 function renderMarkers(list){
   markersLayer.clearLayers();
+  for(const k in seenCoords) delete seenCoords[k];
   list.forEach(v=>{
     if(!v.coords) return;
     const pos = jitterCoords(v.coords);
@@ -105,7 +137,55 @@ function renderMarkers(list){
   });
 }
 
-renderMarkers(VACANCIES);
+
+// ---------- Фільтр за спеціальністю ----------
+function specKey(v){
+  return (v.spec||'').replace(/\s*[-–—]\s*\d+\s*чел\.?.*$/i,'').replace(/\s+/g,' ').trim() || '(без спеціальності)';
+}
+const specCounts = {};
+VACANCIES.forEach(v=>{ if(!v.coords) return; const k=specKey(v); specCounts[k]=(specCounts[k]||0)+1; });
+const allSpecs = Object.keys(specCounts).sort((a,b)=>a.localeCompare(b,'ru'));
+const selected = new Set(allSpecs);
+const fsearch = document.getElementById('fsearch');
+const flist = document.getElementById('flist');
+
+function visibleSpecs(){
+  const q = fsearch.value.trim().toLowerCase();
+  return q ? allSpecs.filter(k=>k.toLowerCase().includes(q)) : allSpecs;
+}
+function applyFilter(){
+  const shown = VACANCIES.filter(v=>v.coords && selected.has(specKey(v)));
+  renderMarkers(shown);
+  const total = VACANCIES.filter(v=>v.coords).length;
+  document.getElementById('fcount').textContent = 'На карті: ' + shown.length + ' з ' + total + ' вакансій';
+  const f = shown.length !== total;
+  document.getElementById('ftitle').textContent = '🔎 Фільтр за спеціальністю' + (f ? ' (активний)' : '');
+}
+function renderList(){
+  const list = visibleSpecs();
+  flist.innerHTML = '';
+  if(!list.length){ flist.innerHTML = '<div class="empty">Нічого не знайдено</div>'; return; }
+  list.forEach(k=>{
+    const lab = document.createElement('label');
+    const cb = document.createElement('input'); cb.type='checkbox'; cb.checked = selected.has(k);
+    cb.addEventListener('change', ()=>{ cb.checked ? selected.add(k) : selected.delete(k); applyFilter(); });
+    const t = document.createElement('span'); t.textContent = k;
+    const n = document.createElement('span'); n.className='n'; n.textContent = specCounts[k];
+    lab.append(cb,t,n); flist.appendChild(lab);
+  });
+}
+fsearch.addEventListener('input', renderList);
+document.getElementById('fall').addEventListener('click', ()=>{ visibleSpecs().forEach(k=>selected.add(k)); renderList(); applyFilter(); });
+document.getElementById('fnone').addEventListener('click', ()=>{ visibleSpecs().forEach(k=>selected.delete(k)); renderList(); applyFilter(); });
+document.getElementById('freset').addEventListener('click', ()=>{ fsearch.value=''; allSpecs.forEach(k=>selected.add(k)); renderList(); applyFilter(); });
+document.getElementById('fhead').addEventListener('click', ()=>{
+  const el = document.getElementById('filter'); el.classList.toggle('collapsed');
+  document.getElementById('farrow').textContent = el.classList.contains('collapsed') ? '▾' : '▴';
+});
+L.DomEvent.disableClickPropagation(document.getElementById('filter'));
+L.DomEvent.disableScrollPropagation(document.getElementById('filter'));
+renderList();
+applyFilter();
 
 const legend = L.control({position:'bottomleft'});
 legend.onAdd = function(){
