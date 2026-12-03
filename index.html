@@ -45,6 +45,28 @@
   #flist .n{color:var(--muted);margin-left:auto;padding-left:6px;white-space:nowrap;}
   #flist .empty{padding:10px 2px;color:var(--muted);font-size:12.5px;}
   @media (max-width:640px){#filter{width:calc(100% - 24px);top:70px;} #legend{display:none;}}
+
+  #filter .fbody{overflow-y:auto;}
+  .fsec{font-size:12px;font-weight:600;color:var(--accent);margin:10px 0 6px;}
+  .fsec:first-child{margin-top:2px;}
+  #csearch{width:100%;padding:8px 10px;border-radius:7px;border:1px solid var(--line);background:#0f1518;color:var(--text);font-size:13px;}
+  #csearch:focus{outline:2px solid var(--accent2);}
+  #csuggest{border:1px solid var(--line);border-top:none;border-radius:0 0 7px 7px;max-height:180px;overflow-y:auto;background:#0f1518;}
+  #csuggest:empty{display:none;}
+  #csuggest div{padding:6px 10px;font-size:12.5px;cursor:pointer;}
+  #csuggest div:hover{background:#222c31;}
+  #csuggest .hint{color:var(--muted);cursor:default;}
+  #csuggest .hint:hover{background:none;}
+  #csuggest button{margin-top:4px;background:#0f1518;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:11.5px;cursor:pointer;}
+  #chips{display:flex;flex-direction:column;gap:5px;margin-top:6px;}
+  .chip{display:flex;align-items:center;gap:6px;background:#222c31;border:1px solid var(--line);border-radius:7px;padding:4px 6px 4px 9px;font-size:12.5px;}
+  .chip .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .chip input{width:58px;padding:3px 4px;border-radius:5px;border:1px solid var(--line);background:#0f1518;color:var(--text);font-size:12px;}
+  .chip .km{color:var(--muted);font-size:11.5px;}
+  .chip button{background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;padding:0 4px;line-height:1;}
+  .chip button:hover{color:#ff7b72;}
+  .cdef{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:var(--muted);}
+  .cdef input{width:58px;padding:3px 4px;border-radius:5px;border:1px solid var(--line);background:#0f1518;color:var(--text);font-size:12px;}
 </style>
 </head>
 <body>
@@ -56,13 +78,19 @@
   <div id="map"></div>
 </div>
 <div id="filter" class="collapsed">
-  <div class="fhead" id="fhead"><span id="ftitle">🔎 Фільтр за спеціальністю</span><span id="farrow">▾</span></div>
+  <div class="fhead" id="fhead"><span id="ftitle">🔎 Фільтри</span><span id="farrow">▾</span></div>
   <div class="fbody">
+    <div class="fsec">Місто і радіус</div>
+    <input id="csearch" type="search" placeholder="Місто, наприклад: Berlin або Гамбург" autocomplete="off">
+    <div id="csuggest"></div>
+    <div id="chips"></div>
+    <div class="cdef">Радіус для нових міст: <input id="cdefkm" type="number" min="1" max="1000" value="50"> км</div>
+    <div class="fsec">Спеціальність</div>
     <input id="fsearch" type="search" placeholder="Пошук, наприклад: водитель" autocomplete="off">
     <div class="fbtns">
       <button id="fall" type="button">Вибрати знайдені</button>
       <button id="fnone" type="button">Зняти знайдені</button>
-      <button id="freset" type="button">Показати всі</button>
+      <button id="freset" type="button">Скинути все</button>
     </div>
     <div id="fcount"></div>
     <div id="flist"></div>
@@ -153,13 +181,104 @@ function visibleSpecs(){
   const q = fsearch.value.trim().toLowerCase();
   return q ? allSpecs.filter(k=>k.toLowerCase().includes(q)) : allSpecs;
 }
-function applyFilter(){
-  const shown = VACANCIES.filter(v=>v.coords && selected.has(specKey(v)));
+// ---------- Фільтр за містом і радіусом ----------
+function isNationwide(c){ return /по всей|вся |всей |across|all of|whole|nationwide/i.test(c||''); }
+function cleanName(n){ return n.replace(/\(.*?\)/g,'').replace(/[+].*$/,'').replace(/радиус.*$/i,'').replace(/\d+\s*км.*$/i,'').trim(); }
+const places = new Map();
+VACANCIES.forEach(v=>{
+  if(!v.coords || isNationwide(v.city)) return;
+  const parts = (v.city||'').split(',').map(cleanName).filter(Boolean);
+  if(!parts.length) return;
+  const name = parts[0];
+  if(/flanders|saxony|bavaria|baden|rhineland|фландр|саксон|бавар|нидерланд|бельги|германи/i.test(name)) return;
+  if(!places.has(name)) places.set(name, v.coords);
+});
+const placeNames = Array.from(places.keys()).sort((a,b)=>a.localeCompare(b,'ru'));
+const cityFilters = []; // {name, coords, km, circle}
+const cityLayer = L.layerGroup().addTo(map);
+const csearch = document.getElementById('csearch');
+const csuggest = document.getElementById('csuggest');
+const chipsEl = document.getElementById('chips');
+
+function distKm(a,b){
+  const R=6371, rad=Math.PI/180;
+  const dLat=(b[0]-a[0])*rad, dLon=(b[1]-a[1])*rad;
+  const h=Math.sin(dLat/2)**2+Math.cos(a[0]*rad)*Math.cos(b[0]*rad)*Math.sin(dLon/2)**2;
+  return 2*R*Math.asin(Math.sqrt(h));
+}
+function defKm(){ const n=parseFloat(document.getElementById('cdefkm').value); return n>0?n:50; }
+function addCity(name, coords){
+  if(cityFilters.some(c=>c.name===name)) return;
+  cityFilters.push({name, coords, km:defKm()});
+  csearch.value=''; csuggest.innerHTML='';
+  renderChips(); applyFilter(true);
+}
+function renderChips(){
+  chipsEl.innerHTML='';
+  cityFilters.forEach((c,idx)=>{
+    const d=document.createElement('div'); d.className='chip';
+    const nm=document.createElement('span'); nm.className='nm'; nm.textContent=c.name; nm.title=c.name;
+    const inp=document.createElement('input'); inp.type='number'; inp.min=1; inp.max=1000; inp.value=c.km;
+    inp.addEventListener('input',()=>{ const n=parseFloat(inp.value); c.km = n>0?n:1; applyFilter(false); });
+    const km=document.createElement('span'); km.className='km'; km.textContent='км';
+    const x=document.createElement('button'); x.type='button'; x.textContent='×'; x.title='Прибрати місто';
+    x.addEventListener('click',()=>{ cityFilters.splice(idx,1); renderChips(); applyFilter(false); });
+    d.append(nm,inp,km,x); chipsEl.appendChild(d);
+  });
+}
+function showSuggest(){
+  const q=csearch.value.trim().toLowerCase();
+  csuggest.innerHTML='';
+  if(!q) return;
+  const found=placeNames.filter(n=>n.toLowerCase().includes(q) && !cityFilters.some(c=>c.name===n)).sort((a,b)=>(b.toLowerCase().startsWith(q)-a.toLowerCase().startsWith(q))).slice(0,10);
+  found.forEach(n=>{
+    const d=document.createElement('div'); d.textContent=n;
+    d.addEventListener('click',()=>addCity(n, places.get(n)));
+    csuggest.appendChild(d);
+  });
+  if(!found.length){
+    const h=document.createElement('div'); h.className='hint'; h.textContent='У вакансіях такого міста немає.';
+    const b=document.createElement('button'); b.type='button'; b.textContent='Знайти «'+csearch.value.trim()+'» онлайн';
+    b.addEventListener('click',()=>geocodeOnline(csearch.value.trim(),h));
+    h.appendChild(document.createElement('br')); h.appendChild(b);
+    csuggest.appendChild(h);
+  }
+}
+async function geocodeOnline(q,hint){
+  hint.textContent='Шукаю…';
+  try{
+    const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent(q),{headers:{'Accept':'application/json'}});
+    const j=await r.json();
+    if(!j.length){ hint.textContent='Не знайдено. Спробуй іншу назву.'; return; }
+    const name=(j[0].display_name||q).split(',')[0].trim()||q;
+    addCity(name,[parseFloat(j[0].lat),parseFloat(j[0].lon)]);
+  }catch(e){ hint.textContent='Не вдалося знайти онлайн. Спробуй місто зі списку.'; }
+}
+csearch.addEventListener('input', showSuggest);
+csearch.addEventListener('keydown', e=>{ if(e.key==='Enter'){ const f=csuggest.querySelector('div:not(.hint)'); if(f) f.click(); }});
+
+function inCityFilter(v){
+  if(!cityFilters.length) return true;
+  if(isNationwide(v.city)) return false;
+  return cityFilters.some(c=>distKm(c.coords,v.coords)<=c.km);
+}
+function applyFilter(fit){
+  const shown = VACANCIES.filter(v=>v.coords && selected.has(specKey(v)) && inCityFilter(v));
   renderMarkers(shown);
+  cityLayer.clearLayers();
+  cityFilters.forEach(c=>{
+    L.circle(c.coords,{radius:c.km*1000,color:'#4ca8e8',weight:1.5,dashArray:'6 6',fillColor:'#4ca8e8',fillOpacity:0.06,interactive:false}).addTo(cityLayer);
+    L.circleMarker(c.coords,{radius:4,color:'#4ca8e8',fillColor:'#4ca8e8',fillOpacity:1,interactive:false}).addTo(cityLayer);
+  });
+  if(fit && cityFilters.length){
+    const b=L.latLngBounds([]);
+    cityFilters.forEach(c=>b.extend(L.circle(c.coords,{radius:c.km*1000}).getBounds()));
+    map.fitBounds(b,{padding:[30,30]});
+  }
   const total = VACANCIES.filter(v=>v.coords).length;
   document.getElementById('fcount').textContent = 'На карті: ' + shown.length + ' з ' + total + ' вакансій';
-  const f = shown.length !== total;
-  document.getElementById('ftitle').textContent = '🔎 Фільтр за спеціальністю' + (f ? ' (активний)' : '');
+  const f = shown.length !== total || cityFilters.length>0;
+  document.getElementById('ftitle').textContent = '🔎 Фільтри' + (f ? ' (активні)' : '');
 }
 function renderList(){
   const list = visibleSpecs();
@@ -177,7 +296,7 @@ function renderList(){
 fsearch.addEventListener('input', renderList);
 document.getElementById('fall').addEventListener('click', ()=>{ visibleSpecs().forEach(k=>selected.add(k)); renderList(); applyFilter(); });
 document.getElementById('fnone').addEventListener('click', ()=>{ visibleSpecs().forEach(k=>selected.delete(k)); renderList(); applyFilter(); });
-document.getElementById('freset').addEventListener('click', ()=>{ fsearch.value=''; allSpecs.forEach(k=>selected.add(k)); renderList(); applyFilter(); });
+document.getElementById('freset').addEventListener('click', ()=>{ fsearch.value=''; allSpecs.forEach(k=>selected.add(k)); cityFilters.length=0; renderChips(); renderList(); applyFilter(); });
 document.getElementById('fhead').addEventListener('click', ()=>{
   const el = document.getElementById('filter'); el.classList.toggle('collapsed');
   document.getElementById('farrow').textContent = el.classList.contains('collapsed') ? '▾' : '▴';
